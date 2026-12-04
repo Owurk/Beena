@@ -8,19 +8,12 @@ use axum::{
 };
 use reqwest::Client;
 
+use beena_core::telegram::get_users;
 use dotenvy;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use teloxide::prelude::*;
 use teloxide::types::{ChatId, InputFile};
-use tokio::fs;
-
-const CONFIG_PATH: &str = "telegram.json";
-
-#[derive(Deserialize)]
-struct TelegramConfig {
-    chat_id: i64,
-}
 
 #[derive(Serialize, Deserialize, Debug)]
 struct SnapshotEvent {
@@ -55,16 +48,28 @@ struct AppState {
 
 #[tokio::main]
 async fn main() {
-    dotenvy::dotenv().ok();
+    dotenvy::dotenv().expect("Failed to load .env file");
 
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .unwrap();
 
+    let project_root = std::env::current_dir()
+        .expect("Failed to get current directory")
+        .parent()
+        .expect("Failed to get project root")
+        .to_path_buf();
+
     let shared_storage_root = PathBuf::from(
         std::env::var("SHARED_STORAGE_ROOT").expect("SHARED_STORAGE_ROOT is not configured"),
     );
+
+    let shared_storage_root = if shared_storage_root.is_absolute() {
+        shared_storage_root
+    } else {
+        project_root.join(shared_storage_root)
+    };
 
     let state = AppState {
         client,
@@ -97,10 +102,10 @@ async fn handle_snapshot(
 
     println!("Checking Telegram configuration...");
 
-    let chat_id = match get_chat_id().await {
-        Ok(Some(chat_id)) => {
-            println!("Telegram chat_id loaded: {chat_id}");
-            chat_id
+    let users = match get_users().await {
+        Ok(Some(users)) => {
+            println!("Telegram users loaded: {users:?}");
+            users
         }
         Ok(None) => {
             println!("Telegram configuration not found.");
@@ -162,21 +167,22 @@ async fn handle_snapshot(
 
     let image_path = state.shared_storage_root.join(relative_path);
 
-    if let Err(error) = state
-        .bot
-        .send_photo(ChatId(chat_id), InputFile::file(&image_path))
-        .caption(message)
-        .await
-    {
-        println!("Failed to send Telegram photo: {error:#}");
+    for user in users {
+        if let Err(error) = state
+            .bot
+            .send_photo(ChatId(user.chat_id), InputFile::file(&image_path))
+            .caption(&message)
+            .await
+        {
+            println!("Failed to send Telegram photo: {error:#}");
 
-        return (
-            StatusCode::BAD_GATEWAY,
-            "Failed to send Telegram notification.".to_string(),
-        )
-            .into_response();
+            return (
+                StatusCode::BAD_GATEWAY,
+                "Failed to send Telegram notification.".to_string(),
+            )
+                .into_response();
+        }
     }
-
     println!("Telegram photo sent successfully.");
 
     StatusCode::ACCEPTED.into_response()
@@ -209,23 +215,4 @@ async fn analyze_event(
     println!("Unusual: {}", response.analysis.is_unusual);
 
     Ok(response)
-}
-
-async fn get_chat_id() -> anyhow::Result<Option<i64>> {
-    println!("Reading Telegram config from: {}", CONFIG_PATH);
-
-    let content = match fs::read_to_string(CONFIG_PATH).await {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            println!("Telegram config file not found.");
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
-    };
-
-    println!("Telegram config content: {content}");
-
-    let config: TelegramConfig = serde_json::from_str(&content)?;
-
-    Ok(Some(config.chat_id))
 }
