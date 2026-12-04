@@ -8,19 +8,12 @@ use axum::{
 };
 use reqwest::Client;
 
+use beena_core::telegram::get_users;
 use dotenvy;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use teloxide::prelude::*;
 use teloxide::types::{ChatId, InputFile};
-use tokio::fs;
-
-const CONFIG_PATH: &str = "telegram.json";
-
-#[derive(Deserialize)]
-struct TelegramConfig {
-    chat_id: i64,
-}
 
 #[derive(Serialize, Deserialize, Debug)]
 struct SnapshotEvent {
@@ -109,9 +102,9 @@ async fn handle_snapshot(
 
     println!("Checking Telegram configuration...");
 
-    let chat_id = match get_chat_id().await {
+    let chat_ids = match get_users().await {
         Ok(Some(chat_id)) => {
-            println!("Telegram chat_id loaded: {chat_id}");
+            println!("Telegram chat_ids loaded: {chat_id:?}");
             chat_id
         }
         Ok(None) => {
@@ -174,21 +167,22 @@ async fn handle_snapshot(
 
     let image_path = state.shared_storage_root.join(relative_path);
 
-    if let Err(error) = state
-        .bot
-        .send_photo(ChatId(chat_id), InputFile::file(&image_path))
-        .caption(message)
-        .await
-    {
-        println!("Failed to send Telegram photo: {error:#}");
+    for id in chat_ids {
+        if let Err(error) = state
+            .bot
+            .send_photo(ChatId(id), InputFile::file(&image_path))
+            .caption(&message)
+            .await
+        {
+            println!("Failed to send Telegram photo: {error:#}");
 
-        return (
-            StatusCode::BAD_GATEWAY,
-            "Failed to send Telegram notification.".to_string(),
-        )
-            .into_response();
+            return (
+                StatusCode::BAD_GATEWAY,
+                "Failed to send Telegram notification.".to_string(),
+            )
+                .into_response();
+        }
     }
-
     println!("Telegram photo sent successfully.");
 
     StatusCode::ACCEPTED.into_response()
@@ -221,23 +215,4 @@ async fn analyze_event(
     println!("Unusual: {}", response.analysis.is_unusual);
 
     Ok(response)
-}
-
-async fn get_chat_id() -> anyhow::Result<Option<i64>> {
-    println!("Reading Telegram config from: {}", CONFIG_PATH);
-
-    let content = match fs::read_to_string(CONFIG_PATH).await {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            println!("Telegram config file not found.");
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
-    };
-
-    println!("Telegram config content: {content}");
-
-    let config: TelegramConfig = serde_json::from_str(&content)?;
-
-    Ok(Some(config.chat_id))
 }

@@ -1,25 +1,11 @@
 use anyhow::Result;
+use beena_core::telegram::get_users;
 use teloxide::dptree;
 use teloxide::types::CallbackQuery;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 use teloxide::{dispatching::UpdateFilterExt, prelude::*};
 use tokio::fs;
-
 const CONFIG_PATH: &str = "telegram.json";
-
-async fn get_users() -> Result<Option<Vec<i64>>> {
-    let content = match fs::read_to_string(CONFIG_PATH).await {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
-    };
-
-    let chat_ids: Vec<i64> = serde_json::from_str(&content)?;
-
-    Ok(Some(chat_ids))
-}
 
 async fn save_users(users: Vec<i64>) -> Result<()> {
     let json = serde_json::to_string_pretty(&users)?;
