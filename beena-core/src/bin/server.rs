@@ -62,9 +62,21 @@ async fn main() {
         .build()
         .unwrap();
 
+    let project_root = std::env::current_dir()
+        .expect("Failed to get current directory")
+        .parent()
+        .expect("Failed to get project root")
+        .to_path_buf();
+
     let shared_storage_root = PathBuf::from(
         std::env::var("SHARED_STORAGE_ROOT").expect("SHARED_STORAGE_ROOT is not configured"),
     );
+
+    let shared_storage_root = if shared_storage_root.is_absolute() {
+        shared_storage_root
+    } else {
+        project_root.join(shared_storage_root)
+    };
 
     let state = AppState {
         client,
