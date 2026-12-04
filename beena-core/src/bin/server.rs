@@ -102,10 +102,10 @@ async fn handle_snapshot(
 
     println!("Checking Telegram configuration...");
 
-    let chat_ids = match get_users().await {
-        Ok(Some(chat_id)) => {
-            println!("Telegram chat_ids loaded: {chat_id:?}");
-            chat_id
+    let users = match get_users().await {
+        Ok(Some(users)) => {
+            println!("Telegram users loaded: {users:?}");
+            users
         }
         Ok(None) => {
             println!("Telegram configuration not found.");
@@ -167,10 +167,10 @@ async fn handle_snapshot(
 
     let image_path = state.shared_storage_root.join(relative_path);
 
-    for id in chat_ids {
+    for user in users {
         if let Err(error) = state
             .bot
-            .send_photo(ChatId(id), InputFile::file(&image_path))
+            .send_photo(ChatId(user.chat_id), InputFile::file(&image_path))
             .caption(&message)
             .await
         {

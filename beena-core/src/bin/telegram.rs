@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use beena_core::telegram::{get_users, save_users};
+use beena_core::telegram::{User, get_users, save_users};
 use teloxide::dptree;
 use teloxide::types::{
     CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, MessageId,
@@ -51,9 +51,9 @@ async fn handle_start(bot: Bot, msg: Message) -> ResponseResult<()> {
         return register_admin(bot, msg).await;
     };
 
-    let admin_chat_id = users[0];
+    let admin_chat_id = users[0].chat_id;
 
-    if users.contains(&msg.chat.id.0) {
+    if users.iter().any(|user| user.chat_id == msg.chat.id.0) {
         let reply = if msg.chat.id.0 == admin_chat_id {
             "You're already registered as the admin."
         } else {
@@ -78,8 +78,8 @@ async fn handle_start(bot: Bot, msg: Message) -> ResponseResult<()> {
     let text = format!("@{username} would like to connect to Beena.");
     let requester_id = msg.chat.id.0;
     let keyboard = InlineKeyboardMarkup::new([[
-        InlineKeyboardButton::callback("Approve", format!("confirm:{requester_id}")),
-        InlineKeyboardButton::callback("Decline", format!("decline:{requester_id}")),
+        InlineKeyboardButton::callback("Approve", format!("confirm:{requester_id}:{username}")),
+        InlineKeyboardButton::callback("Decline", format!("decline:{requester_id}:{username}")),
     ]]);
 
     bot.send_message(ChatId(admin_chat_id), text)
@@ -98,7 +98,22 @@ async fn handle_start(bot: Bot, msg: Message) -> ResponseResult<()> {
 async fn register_admin(bot: Bot, msg: Message) -> ResponseResult<()> {
     println!("Registered chat_id: {}", msg.chat.id);
 
-    match save_users(vec![msg.chat.id.0]).await {
+    if msg.chat.username().is_none() {
+        bot.send_message(
+            msg.chat.id,
+            "Please set a Telegram username first, then run /start again.",
+        )
+        .await?;
+
+        return Ok(());
+    }
+
+    match save_users(vec![User {
+        chat_id: msg.chat.id.0,
+        username: msg.chat.username().unwrap().to_owned(),
+    }])
+    .await
+    {
         Ok(()) => {
             bot.send_message(
                 msg.chat.id,
@@ -146,7 +161,7 @@ async fn handle_users(bot: Bot, msg: Message) -> ResponseResult<()> {
     };
 
     // The first ID in the list belongs to the admin.
-    if users[0] != msg.chat.id.0 {
+    if users[0].chat_id != msg.chat.id.0 {
         bot.send_message(msg.chat.id, "This command is only available to the admin.")
             .await?;
 
@@ -156,11 +171,21 @@ async fn handle_users(bot: Bot, msg: Message) -> ResponseResult<()> {
     let list = users
         .iter()
         .enumerate()
-        .map(|(index, chat_id)| {
+        .map(|(index, user)| {
             if index == 0 {
-                format!("{}. You (Admin)", index + 1)
+                format!(
+                    "{}. Username: {}, Chat ID: {} --- You (Admin)",
+                    index + 1,
+                    user.username,
+                    user.chat_id
+                )
             } else {
-                format!("{}. {chat_id}", index + 1)
+                format!(
+                    "{}. Username: {}, Chat ID: {}",
+                    index + 1,
+                    user.username,
+                    user.chat_id
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -198,7 +223,7 @@ async fn handle_kick(bot: Bot, msg: Message, target: &str) -> ResponseResult<()>
     };
 
     // The first ID in the list belongs to the admin.
-    if users[0] != msg.chat.id.0 {
+    if users[0].chat_id != msg.chat.id.0 {
         bot.send_message(msg.chat.id, "This command is only available to the admin.")
             .await?;
 
@@ -223,7 +248,7 @@ async fn handle_kick(bot: Bot, msg: Message, target: &str) -> ResponseResult<()>
         return Ok(());
     }
 
-    let Some(index) = users.iter().position(|&id| id == chat_id) else {
+    let Some(index) = users.iter().position(|user| user.chat_id == chat_id) else {
         bot.send_message(
             msg.chat.id,
             format!("Chat ID {chat_id} is not a registered user. Use /users to see the list."),
@@ -284,12 +309,24 @@ async fn handle_callback(bot: Bot, q: CallbackQuery) -> ResponseResult<()> {
     let Some((action, requester)) = data.split_once(':') else {
         return Ok(());
     };
-    let Ok(requester_chat_id) = requester.parse::<i64>() else {
+    let Some((requester_chat_id, requester_username)) = requester.split_once(':') else {
+        return Ok(());
+    };
+    let Ok(requester_chat_id) = requester_chat_id.parse::<i64>() else {
         return Ok(());
     };
 
     match action {
-        "confirm" => approve_request(&bot, chat_id, message_id, requester_chat_id).await?,
+        "confirm" => {
+            approve_request(
+                &bot,
+                chat_id,
+                message_id,
+                requester_chat_id,
+                requester_username,
+            )
+            .await?
+        }
         _ => decline_request(&bot, chat_id, message_id, requester_chat_id).await?,
     }
 
@@ -301,6 +338,7 @@ async fn approve_request(
     chat_id: ChatId,
     message_id: MessageId,
     requester_chat_id: i64,
+    requester_username: &str,
 ) -> ResponseResult<()> {
     let mut users = match get_users().await {
         Ok(Some(users)) if !users.is_empty() => users,
@@ -329,8 +367,11 @@ async fn approve_request(
     };
 
     // two fast presses run two concurrent handlers that both try to push to users
-    if !users.contains(&requester_chat_id) {
-        users.push(requester_chat_id);
+    if !users.iter().any(|user| user.chat_id == requester_chat_id) {
+        users.push(User {
+            chat_id: requester_chat_id,
+            username: requester_username.to_owned(),
+        });
     }
 
     if let Err(error) = save_users(users).await {
