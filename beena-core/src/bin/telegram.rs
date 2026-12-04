@@ -1,93 +1,136 @@
-use anyhow::Result;
-use beena_core::telegram::get_users;
+use anyhow::{Context, Result};
+use beena_core::telegram::{get_users, save_users};
 use teloxide::dptree;
-use teloxide::types::CallbackQuery;
-use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
+use teloxide::types::{
+    CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, MessageId,
+};
 use teloxide::{dispatching::UpdateFilterExt, prelude::*};
-use tokio::fs;
-const CONFIG_PATH: &str = "telegram.json";
 
-async fn save_users(users: Vec<i64>) -> Result<()> {
-    let json = serde_json::to_string_pretty(&users)?;
+async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
+    // Own the text so the command's arguments don't borrow `msg`,
+    // which is moved into the handlers below.
+    let Some(text) = msg.text().map(str::to_owned) else {
+        return Ok(());
+    };
 
-    fs::write(CONFIG_PATH, json).await?;
+    let command: Vec<&str> = text.split_whitespace().collect();
+
+    match command.as_slice() {
+        ["/start"] => handle_start(bot, msg).await?,
+        ["/users"] => handle_users(bot, msg).await?,
+        ["/kick", target] => handle_kick(bot, msg, target).await?,
+        ["/kick", ..] => {
+            bot.send_message(msg.chat.id, "Usage: /kick <chat_id>")
+                .await?;
+        }
+        _ => {}
+    }
 
     Ok(())
 }
 
-async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
-    if msg.text() != Some("/start") {
+async fn handle_start(bot: Bot, msg: Message) -> ResponseResult<()> {
+    let users = match get_users().await {
+        Ok(users) => users,
+        Err(error) => {
+            println!("Failed to read configuration: {error:#}");
+
+            bot.send_message(
+                msg.chat.id,
+                "Something went wrong while reading the configuration. Please try again later.",
+            )
+            .await?;
+
+            return Ok(());
+        }
+    };
+
+    // A missing (or empty) configuration means the bot has not been set up
+    // yet, so the first person to run /start becomes the admin.
+    let Some(users) = users.filter(|users| !users.is_empty()) else {
+        return register_admin(bot, msg).await;
+    };
+
+    let admin_chat_id = users[0];
+
+    if users.contains(&msg.chat.id.0) {
+        let reply = if msg.chat.id.0 == admin_chat_id {
+            "You're already registered as the admin."
+        } else {
+            "You're already registered as a user."
+        };
+
+        bot.send_message(msg.chat.id, reply).await?;
+
         return Ok(());
     }
 
-    match get_users().await {
-        Ok(Some(existing_chat_ids)) => {
-            let admin_chat_id = existing_chat_ids[0];
-            if existing_chat_ids.contains(&msg.chat.id.0) {
-                if msg.chat.id.0 == admin_chat_id {
-                    bot.send_message(msg.chat.id, "You're already registered as the admin.")
-                        .await?;
-                } else {
-                    bot.send_message(msg.chat.id, "You're already registered as a user.")
-                        .await?;
-                }
-            } else {
-                let requester_username = msg.chat.username();
-                match requester_username {
-                    Some(username) => {
-                        let text = format!("@{username} would like to connect to Beena.");
-                        let requester_id = msg.chat.id.0;
-                        let keyboard = InlineKeyboardMarkup::new([[
-                            InlineKeyboardButton::callback(
-                                "Approve",
-                                format!("confirm:{requester_id}"),
-                            ),
-                            InlineKeyboardButton::callback(
-                                "Decline",
-                                format!("decline:{requester_id}"),
-                            ),
-                        ]]);
-                        bot.send_message(ChatId(admin_chat_id), text)
-                            .reply_markup(keyboard)
-                            .await?;
-                        bot.send_message(
-                            msg.chat.id,
-                            "Your request has been sent to the admin. You'll be notified once it's reviewed.",
-                        )
-                        .await?;
-                    }
-                    None => {
-                        bot.send_message(
-                            msg.chat.id,
-                            "Please set a Telegram username first, then run /start again.",
-                        )
-                        .await?;
-                    }
-                }
-            }
+    let Some(username) = msg.chat.username() else {
+        bot.send_message(
+            msg.chat.id,
+            "Please set a Telegram username first, then run /start again.",
+        )
+        .await?;
+
+        return Ok(());
+    };
+
+    let text = format!("@{username} would like to connect to Beena.");
+    let requester_id = msg.chat.id.0;
+    let keyboard = InlineKeyboardMarkup::new([[
+        InlineKeyboardButton::callback("Approve", format!("confirm:{requester_id}")),
+        InlineKeyboardButton::callback("Decline", format!("decline:{requester_id}")),
+    ]]);
+
+    bot.send_message(ChatId(admin_chat_id), text)
+        .reply_markup(keyboard)
+        .await?;
+
+    bot.send_message(
+        msg.chat.id,
+        "Your request has been sent to the admin. You'll be notified once it's reviewed.",
+    )
+    .await?;
+
+    Ok(())
+}
+
+async fn register_admin(bot: Bot, msg: Message) -> ResponseResult<()> {
+    println!("Registered chat_id: {}", msg.chat.id);
+
+    match save_users(vec![msg.chat.id.0]).await {
+        Ok(()) => {
+            bot.send_message(
+                msg.chat.id,
+                "Beena is set up, and you've been registered as the admin.",
+            )
+            .await?;
         }
-        Ok(None) => {
-            println!("Registered chat_id: {}", msg.chat.id);
-            let users = vec![msg.chat.id.0];
-            match save_users(users).await {
-                Ok(()) => {
-                    bot.send_message(
-                        msg.chat.id,
-                        "Beena is set up, and you've been registered as the admin.",
-                    )
-                    .await?;
-                }
-                Err(e) => {
-                    bot.send_message(
-                        msg.chat.id,
-                        format!(
-                            "Failed to set up Beena notifications.\nError: {}",
-                            e.to_string()
-                        ),
-                    )
-                    .await?;
-                }
-            }
+        Err(error) => {
+            println!("Failed to save configuration: {error:#}");
+
+            bot.send_message(
+                msg.chat.id,
+                format!("Failed to set up Beena notifications.\nError: {error}"),
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn handle_users(bot: Bot, msg: Message) -> ResponseResult<()> {
+    let users = match get_users().await {
+        Ok(Some(users)) if !users.is_empty() => users,
+        Ok(_) => {
+            bot.send_message(
+                msg.chat.id,
+                "There are no registered users yet. Run /start to register as the admin.",
+            )
+            .await?;
+
+            return Ok(());
         }
         Err(error) => {
             println!("Failed to read configuration: {error:#}");
@@ -100,6 +143,126 @@ async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
 
             return Ok(());
         }
+    };
+
+    // The first ID in the list belongs to the admin.
+    if users[0] != msg.chat.id.0 {
+        bot.send_message(msg.chat.id, "This command is only available to the admin.")
+            .await?;
+
+        return Ok(());
+    }
+
+    let list = users
+        .iter()
+        .enumerate()
+        .map(|(index, chat_id)| {
+            if index == 0 {
+                format!("{}. You (Admin)", index + 1)
+            } else {
+                format!("{}. {chat_id}", index + 1)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    bot.send_message(msg.chat.id, format!("Registered users:\n{list}"))
+        .await?;
+
+    Ok(())
+}
+
+async fn handle_kick(bot: Bot, msg: Message, target: &str) -> ResponseResult<()> {
+    let mut users = match get_users().await {
+        Ok(Some(users)) if !users.is_empty() => users,
+        Ok(_) => {
+            bot.send_message(
+                msg.chat.id,
+                "There are no registered users yet. Run /start to register as the admin.",
+            )
+            .await?;
+
+            return Ok(());
+        }
+        Err(error) => {
+            println!("Failed to read configuration: {error:#}");
+
+            bot.send_message(
+                msg.chat.id,
+                "Something went wrong while reading the configuration. Please try again later.",
+            )
+            .await?;
+
+            return Ok(());
+        }
+    };
+
+    // The first ID in the list belongs to the admin.
+    if users[0] != msg.chat.id.0 {
+        bot.send_message(msg.chat.id, "This command is only available to the admin.")
+            .await?;
+
+        return Ok(());
+    }
+
+    let Ok(chat_id) = target.parse::<i64>() else {
+        bot.send_message(
+            msg.chat.id,
+            format!("Invalid chat ID: {target}. Usage: /kick <chat_id>"),
+        )
+        .await?;
+
+        return Ok(());
+    };
+
+    // Removing the first ID would leave the bot without an admin.
+    if chat_id == msg.chat.id.0 {
+        bot.send_message(msg.chat.id, "You can't kick yourself — you're the admin.")
+            .await?;
+
+        return Ok(());
+    }
+
+    let Some(index) = users.iter().position(|&id| id == chat_id) else {
+        bot.send_message(
+            msg.chat.id,
+            format!("Chat ID {chat_id} is not a registered user. Use /users to see the list."),
+        )
+        .await?;
+
+        return Ok(());
+    };
+
+    users.remove(index);
+
+    if let Err(error) = save_users(users).await {
+        println!("Failed to save configuration: {error:#}");
+
+        bot.send_message(
+            msg.chat.id,
+            format!("Failed to update the user list.\nError: {error}"),
+        )
+        .await?;
+
+        return Ok(());
+    }
+
+    bot.send_message(
+        msg.chat.id,
+        format!("User {chat_id} has been removed from Beena."),
+    )
+    .await?;
+
+    // The removed user may have blocked the bot, so treat the notification
+    // as best-effort.
+    if let Err(error) = bot
+        .send_message(
+            ChatId(chat_id),
+            "The admin has removed you from Beena. You'll no longer receive notifications.",
+        )
+        .await
+    {
+        println!("Failed to notify the removed user {chat_id}: {error}");
     }
 
     Ok(())
@@ -115,7 +278,9 @@ async fn handle_callback(bot: Bot, q: CallbackQuery) -> ResponseResult<()> {
     };
     let (chat_id, message_id) = (message.chat().id, message.id());
 
-    let Some(data) = q.data else { return Ok(()) };
+    let Some(data) = q.data else {
+        return Ok(());
+    };
     let Some((action, requester)) = data.split_once(':') else {
         return Ok(());
     };
@@ -123,71 +288,97 @@ async fn handle_callback(bot: Bot, q: CallbackQuery) -> ResponseResult<()> {
         return Ok(());
     };
 
-    if action == "confirm" {
-        let mut users = match get_users().await {
-            Ok(users) => users.unwrap(),
-            Err(e) => {
-                bot.send_message(
-                    ChatId(requester_chat_id),
-                    format!("Failed to load the user list.\nError: {}", e.to_string()),
-                )
-                .await?;
-
-                bot.edit_message_text(
-                    chat_id,
-                    message_id,
-                    format!("Failed to load the user list.\nError: {}", e.to_string()),
-                )
-                .await?;
-
-                return Ok(());
-            }
-        };
-
-        // two fast presses run two concurrent handlers that both try to push to users
-        if !users.contains(&requester_chat_id) {
-            users.push(requester_chat_id);
-        }
-        match save_users(users).await {
-            Ok(()) => {
-                bot.send_message(
-                    ChatId(requester_chat_id),
-                    "The admin approved your request. You'll now receive Beena notifications.",
-                )
-                .await?;
-            }
-            Err(e) => {
-                bot.send_message(
-                    ChatId(requester_chat_id),
-                    format!(
-                        "Couldn't save the updated user list.\nError: {}",
-                        e.to_string()
-                    ),
-                )
-                .await?;
-            }
-        }
-
-        bot.edit_message_text(chat_id, message_id, "Approved.")
-            .await?;
-    } else {
-        bot.send_message(ChatId(requester_chat_id), "Your request has been declined.")
-            .await?;
-
-        bot.edit_message_text(chat_id, message_id, "Declined.")
-            .await?;
+    match action {
+        "confirm" => approve_request(&bot, chat_id, message_id, requester_chat_id).await?,
+        _ => decline_request(&bot, chat_id, message_id, requester_chat_id).await?,
     }
+
+    Ok(())
+}
+
+async fn approve_request(
+    bot: &Bot,
+    chat_id: ChatId,
+    message_id: MessageId,
+    requester_chat_id: i64,
+) -> ResponseResult<()> {
+    let mut users = match get_users().await {
+        Ok(Some(users)) if !users.is_empty() => users,
+        Ok(_) => {
+            bot.edit_message_text(
+                chat_id,
+                message_id,
+                "Failed to approve: no registered users found.",
+            )
+            .await?;
+
+            return Ok(());
+        }
+        Err(error) => {
+            println!("Failed to read configuration: {error:#}");
+
+            bot.edit_message_text(
+                chat_id,
+                message_id,
+                "Failed to load the user list. Please try again later.",
+            )
+            .await?;
+
+            return Ok(());
+        }
+    };
+
+    // two fast presses run two concurrent handlers that both try to push to users
+    if !users.contains(&requester_chat_id) {
+        users.push(requester_chat_id);
+    }
+
+    if let Err(error) = save_users(users).await {
+        println!("Failed to save configuration: {error:#}");
+
+        bot.edit_message_text(
+            chat_id,
+            message_id,
+            format!("Failed to save the updated user list.\nError: {error}"),
+        )
+        .await?;
+
+        return Ok(());
+    }
+
+    bot.send_message(
+        ChatId(requester_chat_id),
+        "The admin approved your request. You'll now receive Beena notifications.",
+    )
+    .await?;
+
+    bot.edit_message_text(chat_id, message_id, "Approved.")
+        .await?;
+
+    Ok(())
+}
+
+async fn decline_request(
+    bot: &Bot,
+    chat_id: ChatId,
+    message_id: MessageId,
+    requester_chat_id: i64,
+) -> ResponseResult<()> {
+    bot.send_message(ChatId(requester_chat_id), "Your request has been declined.")
+        .await?;
+
+    bot.edit_message_text(chat_id, message_id, "Declined.")
+        .await?;
 
     Ok(())
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    dotenvy::dotenv().expect("Failed to load .env file");
+    dotenvy::dotenv().context("Failed to load .env file")?;
 
     let bot = Bot::from_env();
 
-    //let handler = Update::filter_message().endpoint(handle_message);
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(handle_message))
         .branch(Update::filter_callback_query().endpoint(handle_callback));
