@@ -55,7 +55,7 @@ struct AppState {
 
 #[tokio::main]
 async fn main() {
-    dotenvy::dotenv().ok();
+    dotenvy::dotenv().expect("Failed to load .env file");
 
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(120))

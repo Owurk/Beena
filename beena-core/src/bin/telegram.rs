@@ -81,7 +81,7 @@ async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+    dotenvy::dotenv().expect("Failed to load .env file");
 
     let bot = Bot::from_env();
 
