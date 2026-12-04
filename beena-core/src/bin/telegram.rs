@@ -25,24 +25,21 @@ async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
             let admin_chat_id = existing_chat_ids[0];
             if existing_chat_ids.contains(&msg.chat.id.0) {
                 if msg.chat.id.0 == admin_chat_id {
-                    bot.send_message(msg.chat.id, "You have already been registered as admin!")
+                    bot.send_message(msg.chat.id, "You're already registered as the admin.")
                         .await?;
                 } else {
-                    bot.send_message(
-                        msg.chat.id,
-                        "You have already been registered as normal user!",
-                    )
-                    .await?;
+                    bot.send_message(msg.chat.id, "You're already registered as a user.")
+                        .await?;
                 }
             } else {
                 let requester_username = msg.chat.username();
                 match requester_username {
                     Some(username) => {
-                        let text = format!("User @{username} wants to connect to Beena.");
+                        let text = format!("@{username} would like to connect to Beena.");
                         let requester_id = msg.chat.id.0;
                         let keyboard = InlineKeyboardMarkup::new([[
                             InlineKeyboardButton::callback(
-                                "Confirm",
+                                "Approve",
                                 format!("confirm:{requester_id}"),
                             ),
                             InlineKeyboardButton::callback(
@@ -55,14 +52,14 @@ async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
                             .await?;
                         bot.send_message(
                             msg.chat.id,
-                            "Request have been sent to the admin, wait for approval.",
+                            "Your request has been sent to the admin. You'll be notified once it's reviewed.",
                         )
                         .await?;
                     }
                     None => {
                         bot.send_message(
                             msg.chat.id,
-                            "You have to set a username for your account first.",
+                            "Please set a Telegram username first, then run /start again.",
                         )
                         .await?;
                     }
@@ -76,7 +73,7 @@ async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
                 Ok(()) => {
                     bot.send_message(
                         msg.chat.id,
-                        "Beena notifications configured successfully!\nYou have been set as admin!",
+                        "Beena is set up, and you've been registered as the admin.",
                     )
                     .await?;
                 }
@@ -84,7 +81,7 @@ async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
                     bot.send_message(
                         msg.chat.id,
                         format!(
-                            "Failed to configure Beena notifications!\nError: {}",
+                            "Failed to set up Beena notifications.\nError: {}",
                             e.to_string()
                         ),
                     )
@@ -95,8 +92,11 @@ async fn handle_message(bot: Bot, msg: Message) -> ResponseResult<()> {
         Err(error) => {
             println!("Failed to read configuration: {error:#}");
 
-            bot.send_message(msg.chat.id, "Failed to read Telegram configuration.")
-                .await?;
+            bot.send_message(
+                msg.chat.id,
+                "Something went wrong while reading the configuration. Please try again later.",
+            )
+            .await?;
 
             return Ok(());
         }
@@ -124,21 +124,19 @@ async fn handle_callback(bot: Bot, q: CallbackQuery) -> ResponseResult<()> {
     };
 
     if action == "confirm" {
-        bot.send_message(ChatId(requester_chat_id), "Admin approved successfully!")
-            .await?;
         let mut users = match get_users().await {
             Ok(users) => users.unwrap(),
             Err(e) => {
                 bot.send_message(
                     ChatId(requester_chat_id),
-                    format!("Failed to fetch users.\nError: {}", e.to_string()),
+                    format!("Failed to load the user list.\nError: {}", e.to_string()),
                 )
                 .await?;
 
                 bot.edit_message_text(
                     chat_id,
                     message_id,
-                    format!("Failed to fetch users.\nError: {}", e.to_string()),
+                    format!("Failed to load the user list.\nError: {}", e.to_string()),
                 )
                 .await?;
 
@@ -154,23 +152,26 @@ async fn handle_callback(bot: Bot, q: CallbackQuery) -> ResponseResult<()> {
             Ok(()) => {
                 bot.send_message(
                     ChatId(requester_chat_id),
-                    "You have been configured successfully.",
+                    "The admin approved your request. You'll now receive Beena notifications.",
                 )
                 .await?;
             }
             Err(e) => {
                 bot.send_message(
                     ChatId(requester_chat_id),
-                    format!("Couldn't configure user.\nError: {}", e.to_string()),
+                    format!(
+                        "Couldn't save the updated user list.\nError: {}",
+                        e.to_string()
+                    ),
                 )
                 .await?;
             }
         }
 
-        bot.edit_message_text(chat_id, message_id, "Confirmed!")
+        bot.edit_message_text(chat_id, message_id, "Approved.")
             .await?;
     } else {
-        bot.send_message(ChatId(requester_chat_id), "Approval denied by Admin.")
+        bot.send_message(ChatId(requester_chat_id), "Your request has been declined.")
             .await?;
 
         bot.edit_message_text(chat_id, message_id, "Declined.")
