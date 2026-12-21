@@ -8,6 +8,7 @@ use axum::{
 };
 use reqwest::Client;
 
+use beena_core::cameras::{check_cameras, load_cameras};
 use beena_core::telegram::get_users;
 use dotenvy;
 use serde::{Deserialize, Serialize};
@@ -50,16 +51,35 @@ struct AppState {
 async fn main() {
     dotenvy::dotenv().expect("Failed to load .env file");
 
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .unwrap();
-
     let project_root = std::env::current_dir()
         .expect("Failed to get current directory")
         .parent()
         .expect("Failed to get project root")
         .to_path_buf();
+
+    println!("Verifying camera reachability...");
+
+    let cameras_path = project_root.join("config").join("cameras.yaml");
+
+    let cameras = match load_cameras(&cameras_path).await {
+        Ok(cameras) => cameras,
+        Err(error) => {
+            eprintln!("Failed to load camera configuration: {error:#}");
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(error) = check_cameras(&cameras).await {
+        eprintln!("Camera reachability check failed: {error:#}");
+        std::process::exit(1);
+    }
+
+    println!("All cameras are reachable.");
+
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .unwrap();
 
     let shared_storage_root = PathBuf::from(
         std::env::var("SHARED_STORAGE_ROOT").expect("SHARED_STORAGE_ROOT is not configured"),
