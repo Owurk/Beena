@@ -276,7 +276,7 @@ These principles are not just slogans; they are written directly into the system
 
 - [x] **RTSP network camera support** (done in v2.0)
 - [ ] Multiple simultaneous cameras
-- [ ] Receiver management through the bot itself (multi-user)
+- [x] Receiver management through the bot itself (multi-user)
 - [ ] Event storage and search
 - [ ] GPU inference (CUDA Execution Provider)
 - [ ] One-command deployment with Docker
